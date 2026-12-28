@@ -474,7 +474,19 @@ export async function startWhatsAppBot() {
   });
 
   let myJid = '';
+  let myLid = '';
   let ownerNotifyJid = '';
+
+  const isOwnerChat = (jid, msg) => {
+    const altJid = normalizeJid(msg?.key?.remoteJidAlt);
+    if (ownerNotifyJid && (jid === ownerNotifyJid || altJid === ownerNotifyJid)) {
+      return true;
+    }
+    if (ownerNotifyJid === myJid && (jid === myJid || (myLid && jid === myLid))) {
+      return true;
+    }
+    return false;
+  };
 
   sock.ev.on('creds.update', saveCreds);
 
@@ -488,6 +500,7 @@ export async function startWhatsAppBot() {
 
     if (connection === 'open') {
       myJid = normalizeJid(sock.user?.id);
+      myLid = normalizeJid(sock.user?.lid);
       ownerNotifyJid = config.ownerNumber ? `${config.ownerNumber}@s.whatsapp.net` : myJid;
 
       console.log('\n✅ WhatsApp conectado com sucesso!');
@@ -544,10 +557,13 @@ export async function startWhatsAppBot() {
       if (!content) continue;
 
       const text = extractText(content);
+      console.log(
+        `[MSG] ${jid} | fromMe=${Boolean(msg.key.fromMe)} | ${text ? text.slice(0, 50) : '[mídia/áudio]'}`
+      );
 
       // Mensagem no chat de controle/notificação do dono
-      if (ownerNotifyJid && jid === ownerNotifyJid) {
-        await handleOwnerMessage(sock, ownerNotifyJid, msg, content, text);
+      if (isOwnerChat(jid, msg)) {
+        await handleOwnerMessage(sock, jid, msg, content, text);
         continue;
       }
 
