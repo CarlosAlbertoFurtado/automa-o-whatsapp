@@ -11,6 +11,7 @@ import {
   generateText,
   polishVoiceReply,
   rewriteReplyWithInstruction,
+  runOwnerAssistant,
   summarizeChats,
   transcribeAudio,
 } from './ai.js';
@@ -19,6 +20,7 @@ import {
   appendHistory,
   clearHistory,
   createPendingApproval,
+  getAllContacts,
   getApprovalMode,
   getHistory,
   getLatestPendingApproval,
@@ -36,6 +38,7 @@ import {
   setApprovalMode,
   setGlobalPaused,
   updatePendingApproval,
+  upsertContacts,
 } from './storage.js';
 
 const logger = pino({ level: 'silent' });
@@ -285,25 +288,55 @@ async function handleOwnerFreeChat(sock, ownerJid, msg, content, text) {
 
     if (!userPrompt && mediaItems.length === 0) return;
 
-    const assistantSystemPrompt =
-      `Você é o assistente pessoal particular do dono deste WhatsApp. ` +
-      `Responda diretamente às perguntas, pedidos de informação, rascunhos de mensagens e instruções dele em português do Brasil de forma clara, prática e objetiva.\n\n` +
-      `Contexto do negócio/atendimento configurado no prompt.txt:\n${config.getSystemPrompt()}`;
-
     appendHistory(ownerJid, 'user', userPrompt, config.maxHistoryMessages);
     const history = getHistory(ownerJid).slice(0, -1);
 
-    const reply = await generateText({
-      systemPrompt: assistantSystemPrompt,
+    const result = await runOwnerAssistant({
+      userPrompt,
       history,
-      userText: userPrompt,
+      contacts: getAllContacts(300),
+      recentChats: getRecentChatsSummaryInput(15),
+      pendingList: listPendingApprovals(),
+      businessPrompt: config.getSystemPrompt(),
       mediaItems,
     });
 
-    if (reply) {
-      await sendTrackedMessage(sock, ownerJid, { text: reply });
-      appendHistory(ownerJid, 'assistant', reply, config.maxHistoryMessages);
+    if (result.action === 'send_message' && result.jid && result.text) {
+      await sendTrackedMessage(sock, result.jid, { text: result.text });
+      appendHistory(result.jid, 'assistant', result.text, config.maxHistoryMessages);
+      const confirmMsg =
+        result.replyToOwner ||
+        `✅ *Mensagem enviada para ${result.contactName || extractPhone(result.jid)}:*\n"${result.text}"`;
+      await sendTrackedMessage(sock, ownerJid, { text: confirmMsg });
+      appendHistory(ownerJid, 'assistant', confirmMsg, config.maxHistoryMessages);
+      return;
     }
+
+    if (result.action === 'schedule_message' && result.jid && result.text && result.hhmm) {
+      const [hh, mm] = String(result.hhmm).split(':').map(Number);
+      if (!Number.isNaN(hh) && !Number.isNaN(mm)) {
+        const targetDate = new Date();
+        targetDate.setHours(hh, mm, 0, 0);
+        if (targetDate.getTime() <= Date.now()) {
+          targetDate.setDate(targetDate.getDate() + 1);
+        }
+        addScheduledMessage({
+          jid: result.jid,
+          text: result.text,
+          sendAt: targetDate.getTime(),
+        });
+        const confirmMsg =
+          result.replyToOwner ||
+          `⏰ Agendado para *${result.contactName || extractPhone(result.jid)}* às ${result.hhmm}:\n"${result.text}"`;
+        await sendTrackedMessage(sock, ownerJid, { text: confirmMsg });
+        appendHistory(ownerJid, 'assistant', confirmMsg, config.maxHistoryMessages);
+        return;
+      }
+    }
+
+    const reply = result.replyToOwner || 'Pronto!';
+    await sendTrackedMessage(sock, ownerJid, { text: reply });
+    appendHistory(ownerJid, 'assistant', reply, config.maxHistoryMessages);
   } catch (err) {
     await sendTrackedMessage(sock, ownerJid, {
       text: `❌ Erro ao processar sua solicitação: ${err.message}`,
@@ -489,6 +522,18 @@ export async function startWhatsAppBot() {
   };
 
   sock.ev.on('creds.update', saveCreds);
+
+  sock.ev.on('contacts.upsert', (contacts) => {
+    upsertContacts(contacts);
+  });
+
+  sock.ev.on('contacts.update', (contacts) => {
+    upsertContacts(contacts);
+  });
+
+  sock.ev.on('messaging-history.set', ({ contacts }) => {
+    if (contacts?.length) upsertContacts(contacts);
+  });
 
   sock.ev.on('connection.update', async (update) => {
     const { connection, lastDisconnect, qr } = update;

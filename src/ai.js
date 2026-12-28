@@ -276,3 +276,95 @@ export async function summarizeChats(chats) {
     userText: formatted,
   });
 }
+
+export async function runOwnerAssistant({
+  userPrompt,
+  history = [],
+  contacts = [],
+  recentChats = [],
+  pendingList = [],
+  businessPrompt = '',
+  mediaItems = [],
+}) {
+  const contactsText =
+    contacts.length > 0
+      ? contacts.map((c) => `- ${c.name} | tel: ${c.phone} | jid: ${c.jid}`).join('\n')
+      : '(Nenhum contato sincronizado ainda)';
+
+  const chatsText =
+    recentChats.length > 0
+      ? recentChats
+          .map((c) => {
+            const lines = c.msgs
+              .map((m) => `    [${new Date(m.timestamp).toLocaleString('pt-BR')}] ${m.role === 'user' ? c.name : 'Você/Bot'}: ${m.text}`)
+              .join('\n');
+            return `- ${c.name} (jid: ${c.jid}):\n${lines}`;
+          })
+          .join('\n')
+      : '(Nenhuma conversa recente registrada ainda)';
+
+  const pendingText =
+    pendingList.length > 0
+      ? pendingList
+          .map((p) => `- #${p.id} | ${p.contactName} (jid: ${p.jid}) | Recebido: "${p.incomingSummary}" | Sugestão: "${p.suggestedReply}"`)
+          .join('\n')
+      : '(Nenhuma aprovação pendente)';
+
+  const systemPrompt = `Você é o assistente pessoal conectado DIRETAMENTE ao WhatsApp do dono.
+Você TEM acesso real aos contatos, às conversas registradas pelo bot e PODE enviar e agendar mensagens diretamente pelo WhatsApp usando ações JSON.
+NUNCA diga "não tenho acesso ao seu WhatsApp" ou "copie e cole". Quando o dono pedir para mandar mensagem, procurar um contato ou responder alguém, EXECUTE a ação!
+
+Responda SEMPRE com um JSON válido (sem texto fora do JSON) neste formato:
+{
+  "action": "send_message" | "schedule_message" | "none",
+  "jid": "jid exato do contato quando action for send_message ou schedule_message",
+  "contactName": "nome do contato",
+  "hhmm": "HH:MM (apenas para schedule_message)",
+  "text": "mensagem exata que será enviada ao contato (bem escrita, natural em português)",
+  "replyToOwner": "resposta curta para o dono confirmando o que foi feito ou respondendo a pergunta dele"
+}
+
+Regras:
+1. Se o dono pedir para procurar um contato e enviar/responder uma mensagem:
+   - Procure o contato na lista de CONTATOS ou CONVERSAS RECENTES abaixo.
+   - Se encontrar exatamente 1 contato correspondente, use "action": "send_message" com o "jid" exato dele e a mensagem pronta em "text".
+   - Se encontrar mais de 1 contato com o mesmo nome, use "action": "none" e pergunte em "replyToOwner" qual deles ele quer (listando os nomes e telefones).
+   - Se NÃO encontrar o contato na lista, use "action": "none" e avise em "replyToOwner" que não encontrou esse contato salvo ainda, pedindo o número com DDD (ou que a pessoa mande uma mensagem primeiro).
+2. Se o dono pedir para agendar uma mensagem em um horário, use "action": "schedule_message" com "hhmm" no formato 24h (ex: "14:30").
+3. Se o dono perguntar sobre mensagens recebidas, resumos ou quiser ajuda geral, use "action": "none" e responda em "replyToOwner" usando as CONVERSAS RECENTES e APROVAÇÕES PENDENTES abaixo.
+
+CONTATOS CONHECIDOS DO WHATSAPP:
+${contactsText}
+
+CONVERSAS RECENTES REGISTRADAS:
+${chatsText}
+
+APROVAÇÕES PENDENTES:
+${pendingText}
+
+CONTEXTO DO NEGÓCIO (prompt.txt):
+${businessPrompt}`;
+
+  const raw = await generateText({
+    systemPrompt,
+    history,
+    userText: userPrompt,
+    mediaItems,
+  });
+
+  try {
+    const cleaned = raw
+      .replace(/^```json\s*/i, '')
+      .replace(/^```\s*/i, '')
+      .replace(/```$/i, '')
+      .trim();
+    const parsed = JSON.parse(cleaned);
+    if (parsed && typeof parsed === 'object' && parsed.action) {
+      return parsed;
+    }
+  } catch {
+    // Fallback para texto puro caso o modelo não retorne JSON
+  }
+
+  return { action: 'none', replyToOwner: raw };
+}

@@ -179,7 +179,14 @@ export function popDueScheduledMessages() {
 
 export function registerContact(jid, name, phone) {
   if (!jid || jid.endsWith('@g.us')) return;
-  if (state.knownContacts[jid]) return;
+  const existing = state.knownContacts[jid];
+  if (existing) {
+    if (name && (!existing.name || existing.name === 'Sem nome') && name !== existing.name) {
+      existing.name = name;
+      saveState();
+    }
+    return;
+  }
 
   const firstSeen = new Date().toISOString();
   state.knownContacts[jid] = { name: name || 'Sem nome', phone, firstSeen };
@@ -194,6 +201,44 @@ export function registerContact(jid, name, phone) {
   } else {
     fs.appendFileSync(CONTACTS_CSV, row, 'utf-8');
   }
+}
+
+export function upsertContacts(contacts) {
+  if (!Array.isArray(contacts) || contacts.length === 0) return;
+  let changed = false;
+  for (const c of contacts) {
+    const rawJid = c?.id;
+    if (!rawJid || rawJid.endsWith('@g.us') || rawJid === 'status@broadcast') continue;
+    const jid = rawJid.replace(/:\d+@/, '@');
+    const name = (c.name || c.notify || c.verifiedName || '').trim();
+    const phone = jid.split('@')[0].replace(/\D/g, '');
+    const existing = state.knownContacts[jid];
+    if (!existing) {
+      state.knownContacts[jid] = {
+        name: name || phone || 'Sem nome',
+        phone,
+        firstSeen: new Date().toISOString(),
+      };
+      changed = true;
+    } else if (name && (existing.name === 'Sem nome' || existing.name === existing.phone || c.name)) {
+      if (existing.name !== name) {
+        existing.name = name;
+        changed = true;
+      }
+    }
+  }
+  if (changed) saveState();
+}
+
+export function getAllContacts(limit = 300) {
+  return Object.entries(state.knownContacts)
+    .map(([jid, info]) => ({
+      jid,
+      name: info.name || 'Sem nome',
+      phone: info.phone || jid.split('@')[0],
+    }))
+    .filter((c) => c.name && c.name !== 'Sem nome')
+    .slice(0, limit);
 }
 
 export function getStats() {
