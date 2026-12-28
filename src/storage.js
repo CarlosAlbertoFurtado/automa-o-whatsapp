@@ -1,0 +1,223 @@
+import fs from 'node:fs';
+import path from 'node:path';
+
+const DATA_DIR = path.resolve(process.cwd(), 'data');
+const STATE_FILE = path.join(DATA_DIR, 'state.json');
+const CONTACTS_CSV = path.join(DATA_DIR, 'contatos.csv');
+
+function ensureDataDir() {
+  if (!fs.existsSync(DATA_DIR)) {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+  }
+}
+
+const defaultState = {
+  globalPaused: false,
+  approvalMode: null, // null = usa config.approvalMode
+  nextApprovalId: 1,
+  histories: {}, // { [jid]: [{ role: 'user'|'assistant', text: string, timestamp: number }] }
+  pausedUntil: {}, // { [jid]: number }
+  pendingApprovals: {}, // { [id]: { id, jid, contactName, incomingSummary, suggestedReply, createdAt, awaitingVoiceConfirm?: boolean } }
+  scheduledMessages: [], // [{ id, jid, text, sendAt, createdAt }]
+  knownContacts: {}, // { [jid]: { name, phone, firstSeen } }
+};
+
+let state = loadState();
+
+function loadState() {
+  ensureDataDir();
+  if (!fs.existsSync(STATE_FILE)) {
+    return structuredClone(defaultState);
+  }
+  try {
+    const raw = fs.readFileSync(STATE_FILE, 'utf-8');
+    const parsed = JSON.parse(raw);
+    return { ...structuredClone(defaultState), ...parsed };
+  } catch {
+    return structuredClone(defaultState);
+  }
+}
+
+export function saveState() {
+  ensureDataDir();
+  fs.writeFileSync(STATE_FILE, JSON.stringify(state, null, 2), 'utf-8');
+}
+
+export function getApprovalMode(defaultMode) {
+  return state.approvalMode === null ? defaultMode : state.approvalMode;
+}
+
+export function setApprovalMode(enabled) {
+  state.approvalMode = Boolean(enabled);
+  saveState();
+}
+
+export function isGlobalPaused() {
+  return state.globalPaused;
+}
+
+export function setGlobalPaused(paused) {
+  state.globalPaused = Boolean(paused);
+  saveState();
+}
+
+export function pauseChat(jid, durationMs) {
+  state.pausedUntil[jid] = durationMs === Infinity ? Number.MAX_SAFE_INTEGER : Date.now() + durationMs;
+  saveState();
+}
+
+export function resumeChat(jid) {
+  delete state.pausedUntil[jid];
+  saveState();
+}
+
+export function isChatPaused(jid) {
+  if (state.globalPaused) return true;
+  const until = state.pausedUntil[jid];
+  if (!until) return false;
+  if (Date.now() > until) {
+    delete state.pausedUntil[jid];
+    saveState();
+    return false;
+  }
+  return true;
+}
+
+export function getHistory(jid) {
+  return state.histories[jid] || [];
+}
+
+export function appendHistory(jid, role, text, maxMessages = 20) {
+  if (!state.histories[jid]) {
+    state.histories[jid] = [];
+  }
+  state.histories[jid].push({
+    role,
+    text,
+    timestamp: Date.now(),
+  });
+  if (state.histories[jid].length > maxMessages) {
+    state.histories[jid] = state.histories[jid].slice(-maxMessages);
+  }
+  saveState();
+}
+
+export function clearHistory(jid) {
+  delete state.histories[jid];
+  saveState();
+}
+
+export function createPendingApproval({ jid, contactName, incomingSummary, suggestedReply }) {
+  const id = state.nextApprovalId++;
+  const item = {
+    id,
+    jid,
+    contactName,
+    incomingSummary,
+    suggestedReply,
+    createdAt: Date.now(),
+    awaitingVoiceConfirm: false,
+  };
+  state.pendingApprovals[String(id)] = item;
+  saveState();
+  return item;
+}
+
+export function getPendingApproval(id) {
+  return state.pendingApprovals[String(id)] || null;
+}
+
+export function getLatestPendingApproval() {
+  const items = Object.values(state.pendingApprovals);
+  if (items.length === 0) return null;
+  items.sort((a, b) => b.id - a.id);
+  return items[0];
+}
+
+export function listPendingApprovals() {
+  return Object.values(state.pendingApprovals).sort((a, b) => a.id - b.id);
+}
+
+export function updatePendingApproval(id, patch) {
+  const existing = state.pendingApprovals[String(id)];
+  if (!existing) return null;
+  const updated = { ...existing, ...patch };
+  state.pendingApprovals[String(id)] = updated;
+  saveState();
+  return updated;
+}
+
+export function removePendingApproval(id) {
+  const existing = state.pendingApprovals[String(id)];
+  delete state.pendingApprovals[String(id)];
+  saveState();
+  return existing || null;
+}
+
+export function addScheduledMessage({ jid, text, sendAt }) {
+  const item = {
+    id: Date.now(),
+    jid,
+    text,
+    sendAt,
+    createdAt: Date.now(),
+  };
+  state.scheduledMessages.push(item);
+  saveState();
+  return item;
+}
+
+export function popDueScheduledMessages() {
+  const now = Date.now();
+  const due = state.scheduledMessages.filter((item) => item.sendAt <= now);
+  if (due.length > 0) {
+    state.scheduledMessages = state.scheduledMessages.filter((item) => item.sendAt > now);
+    saveState();
+  }
+  return due;
+}
+
+export function registerContact(jid, name, phone) {
+  if (!jid || jid.endsWith('@g.us')) return;
+  if (state.knownContacts[jid]) return;
+
+  const firstSeen = new Date().toISOString();
+  state.knownContacts[jid] = { name: name || 'Sem nome', phone, firstSeen };
+  saveState();
+
+  ensureDataDir();
+  const needsHeader = !fs.existsSync(CONTACTS_CSV);
+  const safeName = `"${String(name || 'Sem nome').replace(/"/g, '""')}"`;
+  const row = `${firstSeen},${phone},${safeName},${jid}\n`;
+  if (needsHeader) {
+    fs.writeFileSync(CONTACTS_CSV, 'data_primeiro_contato,telefone,nome,jid\n' + row, 'utf-8');
+  } else {
+    fs.appendFileSync(CONTACTS_CSV, row, 'utf-8');
+  }
+}
+
+export function getStats() {
+  return {
+    globalPaused: state.globalPaused,
+    activeChats: Object.keys(state.histories).length,
+    pausedChats: Object.keys(state.pausedUntil).length,
+    pendingApprovals: Object.keys(state.pendingApprovals).length,
+    scheduledMessages: state.scheduledMessages.length,
+    knownContacts: Object.keys(state.knownContacts).length,
+  };
+}
+
+export function getRecentChatsSummaryInput(limitChats = 10) {
+  const entries = Object.entries(state.histories)
+    .map(([jid, msgs]) => ({
+      jid,
+      name: state.knownContacts[jid]?.name || jid.split('@')[0],
+      lastTs: msgs[msgs.length - 1]?.timestamp || 0,
+      msgs: msgs.slice(-6),
+    }))
+    .filter((c) => c.msgs.length > 0)
+    .sort((a, b) => b.lastTs - a.lastTs)
+    .slice(0, limitChats);
+
+  return entries;
+}
