@@ -251,7 +251,64 @@ async function handleOwnerCommand(sock, ownerJid, text) {
     return true;
   }
 
+  if (lower === '!limpar') {
+    clearHistory(ownerJid);
+    await sendTrackedMessage(sock, ownerJid, { text: '🧹 Memória do seu chat pessoal com a IA foi limpa.' });
+    return true;
+  }
+
   return false;
+}
+
+async function handleOwnerFreeChat(sock, ownerJid, msg, content, text) {
+  const hasAudio = Boolean(content?.audioMessage);
+  let userPrompt = text;
+  const mediaItems = [];
+
+  try {
+    if (hasAudio) {
+      const audioBuffer = await downloadMediaMessage(msg, 'buffer', {});
+      const mimeType = content.audioMessage.mimetype || 'audio/ogg';
+      userPrompt = await transcribeAudio(audioBuffer, mimeType);
+      await sendTrackedMessage(sock, ownerJid, {
+        text: `🎙️ *Você disse:* "${userPrompt}"`,
+      });
+    } else if (content?.imageMessage) {
+      const buffer = await downloadMediaMessage(msg, 'buffer', {});
+      mediaItems.push({ buffer, mimeType: content.imageMessage.mimetype || 'image/jpeg' });
+      if (!userPrompt) userPrompt = 'Analise esta imagem.';
+    } else if (content?.documentMessage?.mimetype === 'application/pdf') {
+      const buffer = await downloadMediaMessage(msg, 'buffer', {});
+      mediaItems.push({ buffer, mimeType: 'application/pdf' });
+      if (!userPrompt) userPrompt = 'Resuma e explique este documento PDF.';
+    }
+
+    if (!userPrompt && mediaItems.length === 0) return;
+
+    const assistantSystemPrompt =
+      `Você é o assistente pessoal particular do dono deste WhatsApp. ` +
+      `Responda diretamente às perguntas, pedidos de informação, rascunhos de mensagens e instruções dele em português do Brasil de forma clara, prática e objetiva.\n\n` +
+      `Contexto do negócio/atendimento configurado no prompt.txt:\n${config.getSystemPrompt()}`;
+
+    appendHistory(ownerJid, 'user', userPrompt, config.maxHistoryMessages);
+    const history = getHistory(ownerJid).slice(0, -1);
+
+    const reply = await generateText({
+      systemPrompt: assistantSystemPrompt,
+      history,
+      userText: userPrompt,
+      mediaItems,
+    });
+
+    if (reply) {
+      await sendTrackedMessage(sock, ownerJid, { text: reply });
+      appendHistory(ownerJid, 'assistant', reply, config.maxHistoryMessages);
+    }
+  } catch (err) {
+    await sendTrackedMessage(sock, ownerJid, {
+      text: `❌ Erro ao processar sua solicitação: ${err.message}`,
+    });
+  }
 }
 
 async function handleOwnerMessage(sock, ownerJid, msg, content, text) {
@@ -264,11 +321,7 @@ async function handleOwnerMessage(sock, ownerJid, msg, content, text) {
   const { pending, cleanedText } = resolveTargetPending(content, text);
 
   if (!pending) {
-    if (hasAudio || text) {
-      await sendTrackedMessage(sock, ownerJid, {
-        text: 'ℹ️ Não há nenhuma mensagem pendente de aprovação no momento. Envie `!ajuda` para ver os comandos.',
-      });
-    }
+    await handleOwnerFreeChat(sock, ownerJid, msg, content, text);
     return;
   }
 
