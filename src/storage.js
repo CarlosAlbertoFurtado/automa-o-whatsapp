@@ -241,6 +241,49 @@ export function getAllContacts(limit = 300) {
     .slice(0, limit);
 }
 
+export function importHistoryMessages(messages, maxMessages = 20) {
+  if (!Array.isArray(messages) || messages.length === 0) return;
+  let imported = 0;
+
+  for (const m of messages) {
+    const rawJid = m?.key?.remoteJid;
+    if (!rawJid || rawJid === 'status@broadcast' || rawJid.endsWith('@newsletter') || rawJid.endsWith('@g.us')) {
+      continue;
+    }
+    const jid = rawJid.replace(/:\d+@/, '@');
+    const content = m.message;
+    if (!content) continue;
+    const text = (
+      content.conversation ||
+      content.extendedTextMessage?.text ||
+      content.imageMessage?.caption ||
+      content.videoMessage?.caption ||
+      ''
+    ).trim();
+    if (!text) continue;
+
+    if (!state.histories[jid]) state.histories[jid] = [];
+    const ts = Number(m.messageTimestamp || 0) * 1000 || Date.now();
+    const role = m.key.fromMe ? 'assistant' : 'user';
+
+    const already = state.histories[jid].some((item) => item.text === text && Math.abs(item.timestamp - ts) < 5000);
+    if (!already) {
+      state.histories[jid].push({ role, text, timestamp: ts });
+      imported++;
+    }
+  }
+
+  if (imported > 0) {
+    for (const jid of Object.keys(state.histories)) {
+      state.histories[jid].sort((a, b) => a.timestamp - b.timestamp);
+      if (state.histories[jid].length > maxMessages) {
+        state.histories[jid] = state.histories[jid].slice(-maxMessages);
+      }
+    }
+    saveState();
+  }
+}
+
 export function getStats() {
   return {
     globalPaused: state.globalPaused,

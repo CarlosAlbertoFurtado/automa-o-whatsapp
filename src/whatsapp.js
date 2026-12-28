@@ -13,6 +13,7 @@ import {
   rewriteReplyWithInstruction,
   runOwnerAssistant,
   summarizeChats,
+  textToSpeech,
   transcribeAudio,
 } from './ai.js';
 import {
@@ -27,6 +28,7 @@ import {
   getPendingApproval,
   getRecentChatsSummaryInput,
   getStats,
+  importHistoryMessages,
   isChatPaused,
   isGlobalPaused,
   listPendingApprovals,
@@ -335,6 +337,27 @@ async function handleOwnerFreeChat(sock, ownerJid, msg, content, text) {
     }
 
     const reply = result.replyToOwner || 'Pronto!';
+    const wantsAudio =
+      Boolean(result.replyWithAudio) ||
+      /\b(por [aá]udio|em [aá]udio|manda [aá]udio|fala comigo|responda com voz|por voz)\b/i.test(userPrompt);
+
+    if (wantsAudio) {
+      try {
+        const audioBuf = await textToSpeech(reply);
+        if (audioBuf) {
+          await sendTrackedMessage(sock, ownerJid, {
+            audio: audioBuf,
+            mimetype: 'audio/mpeg',
+            ptt: true,
+          });
+          appendHistory(ownerJid, 'assistant', reply, config.maxHistoryMessages);
+          return;
+        }
+      } catch (ttsErr) {
+        console.error('[TTS erro]', ttsErr.message);
+      }
+    }
+
     await sendTrackedMessage(sock, ownerJid, { text: reply });
     appendHistory(ownerJid, 'assistant', reply, config.maxHistoryMessages);
   } catch (err) {
@@ -504,6 +527,7 @@ export async function startWhatsAppBot() {
     logger,
     auth: state,
     printQRInTerminal: false,
+    syncFullHistory: true,
   });
 
   let myJid = '';
@@ -531,8 +555,15 @@ export async function startWhatsAppBot() {
     upsertContacts(contacts);
   });
 
-  sock.ev.on('messaging-history.set', ({ contacts }) => {
-    if (contacts?.length) upsertContacts(contacts);
+  sock.ev.on('messaging-history.set', ({ contacts, messages }) => {
+    if (contacts?.length) {
+      upsertContacts(contacts);
+      console.log(`📇 Contatos sincronizados: ${contacts.length}`);
+    }
+    if (messages?.length) {
+      importHistoryMessages(messages, config.maxHistoryMessages);
+      console.log(`💬 Mensagens históricas importadas: ${messages.length}`);
+    }
   });
 
   sock.ev.on('connection.update', async (update) => {

@@ -321,7 +321,8 @@ Responda SEMPRE com um JSON válido (sem texto fora do JSON) neste formato:
   "contactName": "nome do contato",
   "hhmm": "HH:MM (apenas para schedule_message)",
   "text": "mensagem exata que será enviada ao contato (bem escrita, natural em português)",
-  "replyToOwner": "resposta curta para o dono confirmando o que foi feito ou respondendo a pergunta dele"
+  "replyToOwner": "resposta curta para o dono confirmando o que foi feito ou respondendo a pergunta dele",
+  "replyWithAudio": true ou false (defina true se o dono pediu para responder por áudio/voz)
 }
 
 Regras:
@@ -366,5 +367,48 @@ ${businessPrompt}`;
     // Fallback para texto puro caso o modelo não retorne JSON
   }
 
-  return { action: 'none', replyToOwner: raw };
+  return { action: 'none', replyToOwner: raw, replyWithAudio: false };
+}
+
+function splitTextForTts(text, maxLen = 180) {
+  const clean = String(text || '')
+    .replace(/[*_`~]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!clean) return [];
+
+  const chunks = [];
+  let remaining = clean;
+  while (remaining.length > maxLen) {
+    let idx = remaining.lastIndexOf('.', maxLen);
+    if (idx < 40) idx = remaining.lastIndexOf(' ', maxLen);
+    if (idx < 1) idx = maxLen;
+    chunks.push(remaining.slice(0, idx + 1).trim());
+    remaining = remaining.slice(idx + 1).trim();
+  }
+  if (remaining) chunks.push(remaining);
+  return chunks;
+}
+
+export async function textToSpeech(text) {
+  const chunks = splitTextForTts(text, 180);
+  if (chunks.length === 0) return null;
+
+  const buffers = [];
+  for (const chunk of chunks) {
+    const url = `https://translate.google.com/translate_tts?ie=UTF-8&q=${encodeURIComponent(
+      chunk
+    )}&tl=pt-BR&client=tw-ob`;
+    const res = await fetch(url, {
+      headers: {
+        'User-Agent': 'Mozilla/5.0',
+      },
+    });
+    if (!res.ok) {
+      throw new Error(`Falha ao gerar áudio TTS (${res.status})`);
+    }
+    const arr = await res.arrayBuffer();
+    buffers.push(Buffer.from(arr));
+  }
+  return Buffer.concat(buffers);
 }
