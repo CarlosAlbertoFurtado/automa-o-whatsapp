@@ -297,7 +297,7 @@ async function handleOwnerFreeChat(sock, ownerJid, msg, content, text) {
       userPrompt,
       history,
       contacts: getAllContacts(300),
-      recentChats: getRecentChatsSummaryInput(15),
+      recentChats: getRecentChatsSummaryInput(20),
       pendingList: listPendingApprovals(),
       businessPrompt: config.getSystemPrompt(),
       mediaItems,
@@ -645,13 +645,14 @@ export async function startWhatsAppBot() {
         continue;
       }
 
-      // Se o dono respondeu manualmente em outro chat pelo celular -> pausa o bot naquele chat
+      // Se o dono respondeu manualmente em outro chat pelo celular -> registra na memória e pausa o bot naquele chat
       if (msg.key.fromMe) {
         if (text.trim().toLowerCase() === '!retomar') {
           resumeChat(jid);
         } else if (text.trim().toLowerCase() === '!limpar') {
           clearHistory(jid);
         } else {
+          if (text) appendHistory(jid, 'assistant', text, config.maxHistoryMessages);
           pauseChat(jid, config.humanPauseMs);
         }
         continue;
@@ -669,12 +670,16 @@ export async function startWhatsAppBot() {
       }
 
       const phone = extractPhone(jid);
+      registerContact(jid, msg.pushName, phone);
+
       if (config.blockedNumbers.has(phone)) continue;
       if (config.allowedNumbers.size > 0 && !config.allowedNumbers.has(phone)) continue;
-      if (!isWithinActiveHours()) continue;
-      if (isChatPaused(jid) || isGlobalPaused()) continue;
 
-      registerContact(jid, msg.pushName, phone);
+      const pausedOrOutsideHours = !isWithinActiveHours() || isChatPaused(jid) || isGlobalPaused();
+      if (pausedOrOutsideHours) {
+        if (text) appendHistory(jid, 'user', text, config.maxHistoryMessages);
+        continue;
+      }
 
       // Extrai texto + transcrição de áudio + mídia (imagem / PDF)
       let processedText = text;

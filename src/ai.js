@@ -372,6 +372,10 @@ Regras:
 2. Se o dono pedir para agendar uma mensagem em um horário, use "action": "schedule_message" com "hhmm" no formato 24h (ex: "14:30").
 3. Se o dono perguntar sobre mensagens recebidas, resumos ou quiser ajuda geral, use "action": "none" e responda em "replyToOwner" usando as CONVERSAS RECENTES e APROVAÇÕES PENDENTES abaixo.
 
+4. Sempre baseie resumos e informações de mensagens nas CONVERSAS RECENTES REGISTRADAS e na DATA E HORA ATUAL abaixo, nunca repita resumos antigos do histórico se houver mensagens mais novas.
+
+DATA E HORA ATUAL: ${new Date().toLocaleString('pt-BR')}
+
 CONTATOS CONHECIDOS DO WHATSAPP:
 ${contactsText}
 
@@ -441,11 +445,10 @@ export async function textToSpeech(text) {
     const outOgg = path.join(tmpDir, 'output.ogg');
 
     try {
+      const voice = config.ttsVoice || 'pt-BR-AntonioNeural';
+      console.log(`🎙️ Gerando voz neural: ${voice}`);
       const tts = new MsEdgeTTS();
-      await tts.setMetadata(
-        config.ttsVoice || 'pt-BR-AntonioNeural',
-        OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3
-      );
+      await tts.setMetadata(voice, OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3);
       const { audioStream } = tts.toStream(clean);
       const chunks = [];
       for await (const chunk of audioStream) {
