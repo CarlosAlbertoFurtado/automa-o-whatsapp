@@ -87,15 +87,21 @@ export function getHistory(jid) {
   return state.histories[jid] || [];
 }
 
-export function appendHistory(jid, role, text, maxMessages = 20) {
+export function appendHistory(jid, role, text, maxMessages = 20, timestamp = Date.now()) {
   if (!state.histories[jid]) {
     state.histories[jid] = [];
   }
+  const already = state.histories[jid].some(
+    (item) => item.role === role && item.text === text && Math.abs(item.timestamp - timestamp) < 5000
+  );
+  if (already) return;
+
   state.histories[jid].push({
     role,
     text,
-    timestamp: Date.now(),
+    timestamp,
   });
+  state.histories[jid].sort((a, b) => a.timestamp - b.timestamp);
   if (state.histories[jid].length > maxMessages) {
     state.histories[jid] = state.histories[jid].slice(-maxMessages);
   }
@@ -275,16 +281,27 @@ export function importHistoryMessages(messages, maxMessages = 20) {
       continue;
     }
     const jid = rawJid.replace(/:\d+@/, '@');
-    const content = m.message;
+    let content = m.message;
     if (!content) continue;
-    const text = (
+    if (content.ephemeralMessage) content = content.ephemeralMessage.message;
+    if (content.viewOnceMessage) content = content.viewOnceMessage.message;
+    if (content.viewOnceMessageV2) content = content.viewOnceMessageV2.message;
+    if (!content) continue;
+
+    const rawText = (
       content.conversation ||
       content.extendedTextMessage?.text ||
       content.imageMessage?.caption ||
       content.videoMessage?.caption ||
-      ''
+      content.documentMessage?.caption ||
+      (content.audioMessage ? '[Áudio recebido]' : '')
     ).trim();
-    if (!text) continue;
+    if (!rawText) continue;
+
+    const isGroup = jid.endsWith('@g.us');
+    const text = isGroup && !m.key.fromMe
+      ? `[${m.pushName || (m.key.participant || jid).split('@')[0]}]: ${rawText}`
+      : rawText;
 
     if (!state.histories[jid]) state.histories[jid] = [];
     const ts = Number(m.messageTimestamp || 0) * 1000 || Date.now();

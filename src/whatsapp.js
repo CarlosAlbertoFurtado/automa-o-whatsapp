@@ -644,7 +644,10 @@ export async function startWhatsAppBot() {
   }, 15000);
 
   sock.ev.on('messages.upsert', async ({ messages, type }) => {
-    if (type !== 'notify') return;
+    const isHistorySync = type !== 'notify';
+    if (isHistorySync && messages?.length) {
+      console.log(`📥 [SYNC] Sincronizando ${messages.length} mensagem(ns) recebida(s) enquanto estava offline...`);
+    }
 
     for (const msg of messages) {
       const rawJid = msg.key.remoteJid;
@@ -659,7 +662,55 @@ export async function startWhatsAppBot() {
       const content = unwrapMessage(msg);
       if (!content) continue;
 
+      const msgTs = Number(msg.messageTimestamp || 0) * 1000 || Date.now();
       const text = extractText(content);
+
+      if (isHistorySync) {
+        if (isOwnerChat(jid, msg)) continue;
+        const isGroup = jid.endsWith('@g.us');
+        const phone = extractPhone(jid);
+        if (isGroup) {
+          await resolveGroupName(sock, jid);
+        } else {
+          registerContact(jid, msg.pushName, phone);
+        }
+
+        let syncText = text;
+        if (!syncText && content.audioMessage) {
+          const isRecent = Date.now() - msgTs < 24 * 60 * 60 * 1000;
+          if (isRecent) {
+            try {
+              const buffer = await downloadMediaMessage(msg, 'buffer', {});
+              const transcript = await transcribeAudio(buffer, content.audioMessage.mimetype || 'audio/ogg');
+              syncText = `[Áudio transcrito]: ${transcript}`;
+            } catch {
+              syncText = '[Áudio recebido]';
+            }
+          } else {
+            syncText = '[Áudio recebido]';
+          }
+        } else if (!syncText && content.imageMessage) {
+          syncText = '[Imagem recebida]';
+        } else if (!syncText && content.documentMessage) {
+          syncText = `[Documento: ${content.documentMessage.fileName || 'arquivo'}]`;
+        }
+
+        if (syncText) {
+          const label =
+            isGroup && !msg.key.fromMe
+              ? `[${msg.pushName || extractPhone(msg.key.participant || jid)}]: ${syncText}`
+              : syncText;
+          appendHistory(
+            jid,
+            msg.key.fromMe ? 'assistant' : 'user',
+            label,
+            config.maxHistoryMessages,
+            msgTs
+          );
+        }
+        continue;
+      }
+
       console.log(
         `[MSG] ${jid} | fromMe=${Boolean(msg.key.fromMe)} | ${text ? text.slice(0, 50) : '[mídia/áudio]'}`
       );
