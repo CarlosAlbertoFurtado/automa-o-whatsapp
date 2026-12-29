@@ -311,8 +311,9 @@ export async function runOwnerAssistant({
       : '(Nenhuma aprovação pendente)';
 
   const systemPrompt = `Você é o assistente pessoal conectado DIRETAMENTE ao WhatsApp do dono.
-Você TEM acesso real aos contatos, às conversas registradas pelo bot e PODE enviar e agendar mensagens diretamente pelo WhatsApp usando ações JSON.
-NUNCA diga "não tenho acesso ao seu WhatsApp" ou "copie e cole". Quando o dono pedir para mandar mensagem, procurar um contato ou responder alguém, EXECUTE a ação!
+Você TEM acesso real aos contatos, às conversas registradas pelo bot, PODE enviar e agendar mensagens diretamente pelo WhatsApp usando ações JSON, e PODE responder por áudio (voz) quando "replyWithAudio": true.
+NUNCA diga "não tenho acesso ao seu WhatsApp", "copie e cole" ou "não consigo enviar áudios". Quando o dono pedir para mandar mensagem, procurar um contato ou responder alguém, EXECUTE a ação!
+Quando for responder em áudio (ou quando o dono falar por áudio), escreva "replyToOwner" de forma natural e falada (sem asteriscos, emojis ou listas com símbolos), pois o texto será lido em voz alta.
 
 Responda SEMPRE com um JSON válido (sem texto fora do JSON) neste formato:
 {

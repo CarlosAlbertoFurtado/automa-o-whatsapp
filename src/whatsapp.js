@@ -338,8 +338,9 @@ async function handleOwnerFreeChat(sock, ownerJid, msg, content, text) {
 
     const reply = result.replyToOwner || 'Pronto!';
     const wantsAudio =
+      hasAudio ||
       Boolean(result.replyWithAudio) ||
-      /\b(por [aá]udio|em [aá]udio|manda [aá]udio|fala comigo|responda com voz|por voz)\b/i.test(userPrompt);
+      /\b(por [aá]udio|em [aá]udio|mand[ae]r? [aá]udio|fala comigo|responda com voz|por voz)\b/i.test(userPrompt);
 
     if (wantsAudio) {
       try {
@@ -350,6 +351,7 @@ async function handleOwnerFreeChat(sock, ownerJid, msg, content, text) {
             mimetype: 'audio/mpeg',
             ptt: true,
           });
+          console.log(`🔊 Resposta em áudio enviada (${audioBuf.length} bytes)`);
           appendHistory(ownerJid, 'assistant', reply, config.maxHistoryMessages);
           return;
         }
