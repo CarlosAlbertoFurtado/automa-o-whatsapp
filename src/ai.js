@@ -45,13 +45,41 @@ async function callGemini({ systemPrompt, history = [], userText = '', mediaItem
 
   contents.push({ role: 'user', parts: currentParts });
 
-  const response = await ai.models.generateContent({
-    model: config.gemini.model,
-    contents,
-    config: systemPrompt ? { systemInstruction: systemPrompt } : undefined,
-  });
+  const candidateModels = [...new Set([
+    config.gemini.model,
+    'gemini-2.5-flash-lite',
+    'gemini-3-flash-preview',
+    'gemini-2.5-flash',
+  ])];
 
-  return (response.text || '').trim();
+  let lastErr = null;
+  for (const model of candidateModels) {
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      try {
+        const response = await ai.models.generateContent({
+          model,
+          contents,
+          config: systemPrompt ? { systemInstruction: systemPrompt } : undefined,
+        });
+        return (response.text || '').trim();
+      } catch (err) {
+        lastErr = err;
+        const msg = String(err?.message || '');
+        const isTransient = /503|429|UNAVAILABLE|high demand|RESOURCE_EXHAUSTED/i.test(msg);
+        const isNotFound = /404|NOT_FOUND|no longer available/i.test(msg);
+        if (isTransient && attempt < 2) {
+          await new Promise((r) => setTimeout(r, 1500));
+          continue;
+        }
+        if (isTransient || isNotFound) {
+          break; // tenta o próximo modelo de fallback
+        }
+        throw err;
+      }
+    }
+  }
+
+  throw lastErr;
 }
 
 async function callOpenAICompatible({ url, apiKey, model, systemPrompt, history = [], userText = '', mediaItems = [], extraHeaders = {} }) {
