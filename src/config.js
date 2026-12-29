@@ -51,6 +51,7 @@ export const config = {
   approvalMode: parseBool(process.env.APPROVAL_MODE, true),
   ownerNumber: (process.env.OWNER_NUMBER || '').replace(/\D/g, ''),
   autoSendVoiceReply: parseBool(process.env.AUTO_SEND_VOICE_REPLY, true),
+  ttsVoice: (process.env.TTS_VOICE || 'pt-BR-AntonioNeural').trim(),
 
   debounceMs: Math.max(1, Number(process.env.DEBOUNCE_SECONDS || 4)) * 1000,
   humanPauseMs: Math.max(1, Number(process.env.HUMAN_PAUSE_MINUTES || 30)) * 60 * 1000,
