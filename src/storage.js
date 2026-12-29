@@ -178,7 +178,7 @@ export function popDueScheduledMessages() {
 }
 
 export function registerContact(jid, name, phone) {
-  if (!jid || jid.endsWith('@g.us')) return;
+  if (!jid) return;
   const existing = state.knownContacts[jid];
   if (existing) {
     if (name && (!existing.name || existing.name === 'Sem nome') && name !== existing.name) {
@@ -191,6 +191,8 @@ export function registerContact(jid, name, phone) {
   const firstSeen = new Date().toISOString();
   state.knownContacts[jid] = { name: name || 'Sem nome', phone, firstSeen };
   saveState();
+
+  if (jid.endsWith('@g.us')) return;
 
   ensureDataDir();
   const needsHeader = !fs.existsSync(CONTACTS_CSV);
@@ -241,13 +243,35 @@ export function getAllContacts(limit = 300) {
     .slice(0, limit);
 }
 
+export function upsertGroupChats(chats) {
+  if (!Array.isArray(chats) || chats.length === 0) return;
+  let changed = false;
+  for (const ch of chats) {
+    const rawJid = ch?.id;
+    if (!rawJid || !rawJid.endsWith('@g.us')) continue;
+    const jid = rawJid.replace(/:\d+@/, '@');
+    const name = (ch.name || ch.subject || '').trim();
+    if (!name) continue;
+    const existing = state.knownContacts[jid];
+    if (!existing || existing.name !== name) {
+      state.knownContacts[jid] = {
+        name: `Grupo: ${name}`,
+        phone: jid.split('@')[0],
+        firstSeen: existing?.firstSeen || new Date().toISOString(),
+      };
+      changed = true;
+    }
+  }
+  if (changed) saveState();
+}
+
 export function importHistoryMessages(messages, maxMessages = 20) {
   if (!Array.isArray(messages) || messages.length === 0) return;
   let imported = 0;
 
   for (const m of messages) {
     const rawJid = m?.key?.remoteJid;
-    if (!rawJid || rawJid === 'status@broadcast' || rawJid.endsWith('@newsletter') || rawJid.endsWith('@g.us')) {
+    if (!rawJid || rawJid === 'status@broadcast' || rawJid.endsWith('@newsletter')) {
       continue;
     }
     const jid = rawJid.replace(/:\d+@/, '@');

@@ -41,12 +41,30 @@ import {
   setGlobalPaused,
   updatePendingApproval,
   upsertContacts,
+  upsertGroupChats,
 } from './storage.js';
 
 const logger = pino({ level: 'silent' });
 const sentByBotIds = new Set();
 const debounceBuffers = new Map();
 const notificationMsgToApprovalId = new Map();
+const groupSubjectCache = new Map();
+
+async function resolveGroupName(sock, jid) {
+  if (groupSubjectCache.has(jid)) return groupSubjectCache.get(jid);
+  try {
+    const meta = await sock.groupMetadata(jid);
+    if (meta?.subject) {
+      const label = `Grupo: ${meta.subject}`;
+      groupSubjectCache.set(jid, label);
+      registerContact(jid, label, jid.split('@')[0]);
+      return label;
+    }
+  } catch {
+    // Ignora falha ao buscar metadados do grupo
+  }
+  return `Grupo (${jid.split('@')[0]})`;
+}
 
 function normalizeJid(jid) {
   if (!jid) return '';
@@ -557,10 +575,17 @@ export async function startWhatsAppBot() {
     upsertContacts(contacts);
   });
 
-  sock.ev.on('messaging-history.set', ({ contacts, messages }) => {
+  sock.ev.on('groups.upsert', (groups) => {
+    upsertGroupChats(groups);
+  });
+
+  sock.ev.on('messaging-history.set', ({ contacts, chats, messages }) => {
     if (contacts?.length) {
       upsertContacts(contacts);
       console.log(`📇 Contatos sincronizados: ${contacts.length}`);
+    }
+    if (chats?.length) {
+      upsertGroupChats(chats);
     }
     if (messages?.length) {
       importHistoryMessages(messages, config.maxHistoryMessages);
@@ -658,30 +683,18 @@ export async function startWhatsAppBot() {
         continue;
       }
 
-      // Filtros de grupo
       const isGroup = jid.endsWith('@g.us');
-      if (isGroup) {
-        if (!config.respondGroups) continue;
-        if (config.groupsOnlyWhenMentioned) {
-          const mentioned = content?.extendedTextMessage?.contextInfo?.mentionedJid || [];
-          const isMentioned = mentioned.some((m) => normalizeJid(m) === myJid);
-          if (!isMentioned) continue;
-        }
-      }
-
       const phone = extractPhone(jid);
-      registerContact(jid, msg.pushName, phone);
+      if (isGroup) {
+        await resolveGroupName(sock, jid);
+      } else {
+        registerContact(jid, msg.pushName, phone);
+      }
 
       if (config.blockedNumbers.has(phone)) continue;
       if (config.allowedNumbers.size > 0 && !config.allowedNumbers.has(phone)) continue;
 
-      const pausedOrOutsideHours = !isWithinActiveHours() || isChatPaused(jid) || isGlobalPaused();
-      if (pausedOrOutsideHours) {
-        if (text) appendHistory(jid, 'user', text, config.maxHistoryMessages);
-        continue;
-      }
-
-      // Extrai texto + transcrição de áudio + mídia (imagem / PDF)
+      // Extrai texto + transcrição de áudio + mídia (sempre, para a IA saber tudo que chegou!)
       let processedText = text;
       let mediaItem = null;
 
@@ -715,6 +728,27 @@ export async function startWhatsAppBot() {
 
       if (!processedText && !mediaItem) continue;
 
+      const senderLabel = isGroup
+        ? `[${msg.pushName || extractPhone(msg.key.participant || jid)}]: ${processedText}`
+        : processedText;
+
+      // Verifica se o bot deve apenas observar/registrar (grupos desativados, pausado ou fora do horário)
+      let shouldSkipReply = !isWithinActiveHours() || isChatPaused(jid) || isGlobalPaused();
+      if (isGroup) {
+        if (!config.respondGroups) {
+          shouldSkipReply = true;
+        } else if (config.groupsOnlyWhenMentioned) {
+          const mentioned = content?.extendedTextMessage?.contextInfo?.mentionedJid || [];
+          const isMentioned = mentioned.some((m) => normalizeJid(m) === myJid);
+          if (!isMentioned) shouldSkipReply = true;
+        }
+      }
+
+      if (shouldSkipReply) {
+        appendHistory(jid, 'user', senderLabel, config.maxHistoryMessages);
+        continue;
+      }
+
       // Debounce para juntar mensagens seguidas do mesmo contato
       const existing = debounceBuffers.get(jid) || {
         contactName: msg.pushName || phone,
@@ -722,7 +756,7 @@ export async function startWhatsAppBot() {
         timer: null,
       };
       if (existing.timer) clearTimeout(existing.timer);
-      existing.items.push({ text: processedText, media: mediaItem });
+      existing.items.push({ text: senderLabel, media: mediaItem });
       existing.timer = setTimeout(() => {
         debounceBuffers.delete(jid);
         processContactBatch(sock, ownerNotifyJid, jid, existing);
