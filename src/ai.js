@@ -1,6 +1,14 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { execFile as execFileCb } from 'node:child_process';
+import { promisify } from 'node:util';
+import ffmpegPath from 'ffmpeg-static';
 import { GoogleGenAI } from '@google/genai';
 import Anthropic from '@anthropic-ai/sdk';
 import { config } from './config.js';
+
+const execFile = promisify(execFileCb);
 
 let geminiClient = null;
 let anthropicClient = null;
@@ -423,21 +431,53 @@ export async function textToSpeech(text) {
   const chunks = splitTextForTts(text, 180);
   if (chunks.length === 0) return null;
 
-  const buffers = [];
-  for (const chunk of chunks) {
-    const url = `https://translate.google.com/translate_tts?ie=UTF-8&q=${encodeURIComponent(
-      chunk
-    )}&tl=pt-BR&client=tw-ob`;
-    const res = await fetch(url, {
-      headers: {
-        'User-Agent': 'Mozilla/5.0',
-      },
-    });
-    if (!res.ok) {
-      throw new Error(`Falha ao gerar áudio TTS (${res.status})`);
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-tts-'));
+  try {
+    const chunkFiles = [];
+    for (let i = 0; i < chunks.length; i++) {
+      const url = `https://translate.google.com/translate_tts?ie=UTF-8&q=${encodeURIComponent(
+        chunks[i]
+      )}&tl=pt-BR&client=tw-ob`;
+      const res = await fetch(url, {
+        headers: {
+          'User-Agent': 'Mozilla/5.0',
+        },
+      });
+      if (!res.ok) {
+        throw new Error(`Falha ao gerar áudio TTS (${res.status})`);
+      }
+      const arr = await res.arrayBuffer();
+      const filePath = path.join(tmpDir, `chunk_${i}.mp3`);
+      fs.writeFileSync(filePath, Buffer.from(arr));
+      chunkFiles.push(filePath);
     }
-    const arr = await res.arrayBuffer();
-    buffers.push(Buffer.from(arr));
+
+    const listFile = path.join(tmpDir, 'list.txt');
+    const listContent = chunkFiles.map((f) => `file '${f.replace(/'/g, "'\\''")}'`).join('\n');
+    fs.writeFileSync(listFile, listContent, 'utf-8');
+
+    const outFile = path.join(tmpDir, 'output.ogg');
+    await execFile(ffmpegPath, [
+      '-y',
+      '-f',
+      'concat',
+      '-safe',
+      '0',
+      '-i',
+      listFile,
+      '-c:a',
+      'libopus',
+      '-b:a',
+      '48k',
+      '-ar',
+      '48000',
+      '-ac',
+      '1',
+      outFile,
+    ]);
+
+    return fs.readFileSync(outFile);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   }
-  return Buffer.concat(buffers);
 }

@@ -348,7 +348,7 @@ async function handleOwnerFreeChat(sock, ownerJid, msg, content, text) {
         if (audioBuf) {
           await sendTrackedMessage(sock, ownerJid, {
             audio: audioBuf,
-            mimetype: 'audio/mpeg',
+            mimetype: 'audio/ogg; codecs=opus',
             ptt: true,
           });
           console.log(`🔊 Resposta em áudio enviada (${audioBuf.length} bytes)`);
